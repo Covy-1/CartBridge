@@ -1,0 +1,11 @@
+{
+  "kind": "skill",
+  "id": "travel-packing",
+  "version": "1.0.0",
+  "title": "旅行装备选购",
+  "description": "核对出行用途、预算和配送地区，比较旅行装备的规格与价格。",
+  "body": "先从买家已说明的用途、预算、配送地区和材质限制出发。需要核验商品时，在目录内查询候选规格及可售状态。比较时明确区分目录商品价和含运费、关税的到手价。价格或配送待核验时说明缺项。不代表买家提交订单。",
+  "scope": "shopping",
+  "allowed_tools": ["category_insight_tool", "product_search_tool"],
+  "evidence": [{"reference": "knowledge/travel-gear.md", "summary": "工程内的旅行装备说明。实时商品和报价按工具返回判断。"}]
+}

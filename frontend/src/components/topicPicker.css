@@ -1,0 +1,13 @@
+.topic-picker { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.topic-picker button, .topic-picker input { font: inherit; background: var(--paper, #fff); color: inherit; border: 1px solid #a9a99e; border-radius: 8px; padding: 6px 10px; }
+.topic-picker button { cursor: pointer; }
+.topic-picker button:disabled { opacity: .55; cursor: default; }
+.topic-picker > button { max-width: 100%; overflow-wrap: anywhere; }
+.topic-picker strong { margin-inline-start: 5px; }
+.topic-picker-panel { position: absolute; z-index: 4; inset-block-start: calc(100% + 4px); inset-inline-start: 0; width: min(370px, 100%); padding: 10px; border: 1px solid #a9a99e; border-radius: 12px; background: var(--paper, #fff); box-shadow: 0 8px 18px #24241d18; }
+.topic-picker-panel form, .topic-picker-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.topic-picker-options { max-height: 180px; overflow: auto; margin-bottom: 8px; }
+.topic-picker-options button { max-width: 100%; overflow-wrap: anywhere; text-align: start; }
+.topic-picker-options button[aria-pressed="true"] { border-color: currentColor; font-weight: 700; }
+.topic-picker input { min-width: 0; flex: 1 1 9ch; }
+.topic-picker-panel small { display: block; margin-bottom: 8px; }

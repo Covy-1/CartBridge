@@ -1,0 +1,22 @@
+# 本机凭据与运行数据不进入后端镜像构建上下文。
+.env*
+**/.env*
+.git
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+frontend
+data
+knowledge
+docs
+eval
+tests
+README.local.md
+release-files.txt
+scripts/*
+!scripts/init_cartbridge_storage.py
+!scripts/import_catalog.py
+!scripts/build_product_index.py
+!scripts/sync_category_knowledge.py
+!scripts/issue_identity_token.py

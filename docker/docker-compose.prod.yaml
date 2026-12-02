@@ -1,0 +1,106 @@
+name: cartbridge-production
+x-backend-environment: &backend-environment
+  DEPLOYMENT_PROFILE: production
+  IDENTITY_MODE: hmac
+  SESSION_OWNER_BINDING: "1"
+  IDENTITY_HMAC_SECRET: ${IDENTITY_HMAC_SECRET:?需要设置服务端签名密钥}
+  PUBLIC_ORIGIN: ${CARTBRIDGE_PUBLIC_ORIGIN:?需要设置正式站点 HTTPS origin}
+  CARTBRIDGE_MYSQL_URL: ${CARTBRIDGE_MYSQL_URL:?需要设置可从容器访问的正式 MySQL 地址}
+  REDIS_URL: redis://redis:6379/0
+  QDRANT_URL: http://qdrant:6333
+  QDRANT_COLLECTION: ${QDRANT_COLLECTION:-cartbridge_products}
+  CATEGORY_KB_COLLECTION: ${CATEGORY_KB_COLLECTION:-cartbridge_category_kb}
+  DATA_DIR: /app/data
+  PROMPT_ASSET_SOURCE: bundled
+  QUEUE_ENABLED: "0"
+  CONTEXT_STRATEGY: layered
+  LLM_BASE_URL: ${LLM_BASE_URL:?需要设置模型网关地址}
+  LLM_API_KEY: ${LLM_API_KEY:?需要设置模型网关密钥}
+  LLM_MODEL: ${LLM_MODEL:-qwen3-max}
+  EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL-}
+  EMBEDDING_API_KEY: ${EMBEDDING_API_KEY-}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-v4}
+  EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+  BUYER_MODEL_REQUESTS_PER_MINUTE: ${BUYER_MODEL_REQUESTS_PER_MINUTE:-12}
+  LLM_MAX_CONCURRENCY: ${LLM_MAX_CONCURRENCY:-2}
+  LLM_MIN_INTERVAL_SECONDS: ${LLM_MIN_INTERVAL_SECONDS:-1.0}
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+  WORKER_QUEUE_ALERT_SECONDS: ${WORKER_QUEUE_ALERT_SECONDS:-30}
+
+x-backend: &backend
+  image: ${CARTBRIDGE_APP_IMAGE:-${COMPOSE_PROJECT_NAME:-cartbridge-production}-app}
+  networks: [gateway, storage]
+  volumes:
+    - app-data:/app/data
+  depends_on:
+    redis:
+      condition: service_healthy
+    qdrant:
+      condition: service_started
+  restart: unless-stopped
+
+services:
+  app:
+    <<: *backend
+    build:
+      context: ..
+    environment:
+      <<: *backend-environment
+      RUN_EXECUTOR: api
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5).close()"]
+      interval: 10s
+      timeout: 6s
+      retries: 5
+
+  worker:
+    <<: *backend
+    profiles: [worker]
+    command: ["python", "-m", "app.worker"]
+    stop_grace_period: 25s
+    environment:
+      <<: *backend-environment
+      RUN_EXECUTOR: worker
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    networks: [storage]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.19.0
+    networks: [storage]
+    volumes:
+      - qdrant-data:/qdrant/storage
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ../frontend
+    ports:
+      - "127.0.0.1:${CARTBRIDGE_HTTP_PORT:-8080}:80"
+    networks: [gateway]
+    volumes:
+      - ./nginx.prod.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  gateway:
+  storage:
+    internal: true
+
+volumes:
+  app-data:
+  redis-data:
+  qdrant-data:

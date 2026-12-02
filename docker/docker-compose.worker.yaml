@@ -1,0 +1,7 @@
+# 叠加在 docker-compose.prod.yaml 之上，启用独立 Worker。
+services:
+  app:
+    environment:
+      RUN_EXECUTOR: worker
+  worker:
+    profiles: !reset []
