@@ -2,7 +2,7 @@
 """ProductSearchSpec 值对象
 
 SearchAgent 把买家自然语言 query 改写为标准化检索规格：
-normalized_query 用于召回，槽位（category / price_band / ship_to / locale）用于过滤。
+normalized_query 用于语义召回，lexical_query 保留独立的原始检索依据。
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ class ProductSearchSpec:
     excluded_material_tags: list[str] | tuple[str, ...] = ()
     # 材质白名单：复合约束评测及“必须是金属/天然纤维”等场景必须结构化过滤。
     required_material_tags: list[str] | tuple[str, ...] = ()
+    lexical_query: str | None = None
 
     def __post_init__(self) -> None:
         if not self.normalized_query or not self.normalized_query.strip():

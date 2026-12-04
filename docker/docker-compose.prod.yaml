@@ -10,6 +10,7 @@ x-backend-environment: &backend-environment
   REDIS_URL: redis://redis:6379/0
   QDRANT_URL: http://qdrant:6333
   QDRANT_COLLECTION: ${QDRANT_COLLECTION:-cartbridge_products}
+  HYBRID_RECALL_ENABLED: ${HYBRID_RECALL_ENABLED:-0}
   CATEGORY_KB_COLLECTION: ${CATEGORY_KB_COLLECTION:-cartbridge_category_kb}
   DATA_DIR: /app/data
   PROMPT_ASSET_SOURCE: bundled

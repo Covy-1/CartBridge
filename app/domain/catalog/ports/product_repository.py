@@ -23,3 +23,7 @@ class ProductRepository(ABC):
     @abstractmethod
     async def list_all(self) -> list[Product]:
         ...
+
+    async def list_search_documents(self) -> dict[str, str]:
+        """只提供词法索引所需的商品 ID 和检索正文。"""
+        return {product.product_id: product.searchable_text() for product in await self.list_all()}

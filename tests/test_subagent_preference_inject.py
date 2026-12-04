@@ -11,6 +11,9 @@
     3. 无偏好时不塞空块；
     4. 读记忆失败只跳过注入，不能让派发挂掉。
 """
+import asyncio
+from dataclasses import replace
+
 from agentscope.message import AssistantMsg
 
 from app.application.memory.preference_selector import PreferenceSelector
@@ -65,6 +68,30 @@ def _tool(search_factory, trade_factory, store, **kwargs):
         preference_selector=PreferenceSelector(),
         **kwargs,
     )
+
+
+async def test_parallel_dispatch_uses_quoted_buyer_text_and_keeps_search_queries_separate():
+    async def record(inputs):
+        await asyncio.sleep(0)
+        observed[inputs[-1].get_text_content()] = ShoppingContext.current().lexical_query
+        return AssistantMsg("worker", '{"hits": []}')
+
+    from types import SimpleNamespace
+
+    observed = {}
+    factory = SimpleNamespace(build=lambda: SimpleNamespace(reply=record))
+    tool = _tool(factory, factory, None)
+    source = "找25–35L背包。再找USB-C旅行充电器。"
+    token = ShoppingContext.set(replace(SNAPSHOT, lexical_query=source))
+    try:
+        await asyncio.gather(
+            tool("search_agent", "找背包", source_excerpt="找25–35L背包"),
+            tool("search_agent", "找USB-C充电器", source_excerpt="USB-A充电器"),
+        )
+        assert ShoppingContext.current().lexical_query == source
+    finally:
+        ShoppingContext.reset(token)
+    assert observed == {"找背包": "找25–35L背包", "找USB-C充电器": "找USB-C充电器"}
 
 
 class TestSearchAgentInjection:

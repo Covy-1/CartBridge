@@ -7,7 +7,7 @@ SearchAgent 召回的"候选集"传递的就是 Product 卡片，TradeAgent 创�
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Iterable, Optional
 
 from app.domain.catalog.sku import Sku
 
@@ -16,6 +16,21 @@ from app.domain.catalog.sku import Sku
 class ProductHighlight:
     label: str
     detail: str = ""
+
+
+def product_search_text(
+    title: str, brand: str, category: str, *, origin_country: str = "",
+    description: str = "", highlights: Iterable[ProductHighlight] = (),
+    localized_category: str = "", localized_material: str = "",
+    material_tags: Iterable[str] = (), tax_category: str = "",
+) -> str:
+    """全文检索与向量索引共享同一份稳定商品文本。"""
+    highlight_text = " ".join(f"{h.label} {h.detail}" for h in highlights)
+    return " ".join([
+        title, brand, localized_category or category, origin_country, description,
+        highlight_text, localized_material or " ".join(material_tags),
+        localized_category or tax_category,
+    ])
 
 
 @dataclass
@@ -68,12 +83,9 @@ class Product:
 
     def searchable_text(self) -> str:
         """召回用的可检索文本：标题 + 品牌 + 品类 + 描述 + 亮点。"""
-        highlight_text = " ".join(f"{h.label} {h.detail}" for h in self.highlights)
-        return " ".join(
-            [
-                self.title, self.brand, self.localized_category or self.category,
-                self.origin_country, self.description, highlight_text,
-                self.localized_material or " ".join(self.material_tags),
-                self.localized_category or self.tax_category,
-            ],
+        return product_search_text(
+            self.title, self.brand, self.category, origin_country=self.origin_country,
+            description=self.description, highlights=self.highlights,
+            localized_category=self.localized_category, localized_material=self.localized_material,
+            material_tags=self.material_tags, tax_category=self.tax_category,
         )

@@ -236,6 +236,7 @@ class MainAgentOrchestrator:
             buyer_id=intent.buyer_id,
             locale=intent.locale,
             currency=intent.currency,
+            lexical_query=intent.raw_query,
         )
         token = ShoppingContext.set(snapshot)
         started_at = time.monotonic()

@@ -138,6 +138,7 @@ def build_product_search_tool(usecase: CatalogSearchUseCase, bus: TradeEventBus,
         try:
             spec = ProductSearchSpec(
                 normalized_query=normalized_query,
+                lexical_query=(snapshot_ctx.lexical_query.strip() or None) if snapshot_ctx else None,
                 category=category,
                 ship_to=ship_to,
                 top_k=top_k,

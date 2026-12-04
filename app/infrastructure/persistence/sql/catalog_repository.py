@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.domain.catalog.money import Money
 from app.domain.catalog.ports.product_repository import ProductRepository
-from app.domain.catalog.product import Product, ProductHighlight
+from app.domain.catalog.product import Product, ProductHighlight, product_search_text
 from app.domain.catalog.sku import Sku
 from app.infrastructure.persistence.sql.cartbridge_schema import CatalogProductRow, CatalogSkuRow
 from app.infrastructure.persistence.sql.mysql_trade_store import seed_missing_stock
@@ -34,6 +34,24 @@ class MySQLProductRepository(ProductRepository):
 
     async def list_all(self) -> list[Product]:
         return list((await self._read(None)).values())
+
+    async def list_search_documents(self) -> dict[str, str]:
+        row = CatalogProductRow
+        statement = select(row.product_id, row.title, row.brand, row.category, row.attributes)
+        async with self._sessions() as db:
+            rows = (await db.execute(statement)).all()
+        documents = {}
+        for product_id, title, brand, category, attributes in rows:
+            documents[product_id] = product_search_text(
+                title, brand, category, origin_country=attributes["origin_country"],
+                description=attributes["description"],
+                highlights=(ProductHighlight(**item) for item in attributes.get("highlights", [])),
+                localized_category=attributes.get("localized_category", ""),
+                localized_material=attributes.get("localized_material", ""),
+                material_tags=attributes.get("material_tags", []),
+                tax_category=attributes.get("tax_category", ""),
+            )
+        return documents
 
     async def _read(self, product_ids: list[str] | None) -> dict[str, Product]:
         query = (

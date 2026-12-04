@@ -37,7 +37,8 @@ main_agent:
     3. 调度工具 task_dispatch(subagent_type, demands)：
        subagent_type 可选 search_agent（商品检索专家）/ trade_agent（下单交易专家）。
        demands 必须自包含本次任务所需上下文（预算、product_id/sku_id、收货地址等），
-       子代理看不到你的对话历史。
+       子代理看不到你的对话历史。派发搜索时，如果买家本轮有明确的对应描述，把该品类的逐字原文片段放入
+       source_excerpt，保留型号与数字。不要改写该片段或把无关品类放进去。
        买家长期偏好**无需你转达**：系统会自动把 <buyer-preferences> 注入给检索子代理。
        **多个彼此独立的子任务必须在同一轮一次性发起多个 task_dispatch（系统会并发执行），
        不要等上一个返回再发下一个。**

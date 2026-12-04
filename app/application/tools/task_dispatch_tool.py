@@ -22,6 +22,7 @@ import logging
 import json
 import re
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
@@ -76,6 +77,7 @@ def build_task_dispatch_tool(
     async def task_dispatch(
         subagent_type: Literal["search_agent", "trade_agent"],
         demands: str,
+        source_excerpt: str = "",
     ) -> ToolChunk:
         """调度专家子代理执行子任务，返回子代理的结论（JSON 字符串）。
 
@@ -89,6 +91,8 @@ def build_task_dispatch_tool(
             demands (`str`):
                 自包含的自然语言指令，必须包含子代理完成任务所需的全部上下文
                 （买家偏好、预算、product_id/sku_id、收货地址等），子代理看不到主对话历史。
+            source_excerpt (`str`):
+                本子任务对应的本轮买家逐字原文片段，用于关键词检索；只截取本品类相关文字。
         """
         session_id = ShoppingContext.current_session_id()
         budget = get_budget()
@@ -130,8 +134,18 @@ def build_task_dispatch_tool(
             for line in [*payload.get("confirmation", {}).get("payload", {}).get("items", []),
                          *payload.get("order", {}).get("lines", [])]:
                 verified_ids.update(str(line[key]) for key in ("product_id", "sku_id") if line.get(key))
-        with observe_run_events(capture):
-            reply = await worker.reply(inputs)
+        snapshot = ShoppingContext.current()
+        context_token = None
+        if snapshot is not None and subagent_type == "search_agent":
+            excerpt = source_excerpt.strip()
+            lexical_query = excerpt if excerpt and excerpt in snapshot.lexical_query else demands
+            context_token = ShoppingContext.set(replace(snapshot, lexical_query=lexical_query))
+        try:
+            with observe_run_events(capture):
+                reply = await worker.reply(inputs)
+        finally:
+            if context_token is not None:
+                ShoppingContext.reset(context_token)
         output = reply.get_text_content() or ""
         mentioned_ids = set(re.findall(r"\bP\d{4}(?:-S\d+)?\b", output))
         unknown = mentioned_ids - verified_ids

@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import asyncio
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -36,7 +37,7 @@ from app.domain.catalog.product import Product
 from app.domain.catalog.product_search_spec import ProductSearchSpec
 from app.domain.shipping.tariff_schedule import TariffSchedule
 from app.application.usecases.product_media import product_media
-from app.infrastructure.retrieval.bm25 import bm25_rank, reciprocal_rank_fusion
+from app.infrastructure.retrieval.bm25 import BM25Index, reciprocal_rank_fusion
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,8 @@ _RECALL_TOP_N = 8
 
 # 被硬约束挡掉的候选回传条数上限（只回摘要，避免上下文膨胀）
 _FILTERED_OUT_LIMIT = 3
+_LEXICAL_INDEX_TTL = 60.0
+_MAX_CANDIDATES = 256
 
 
 @dataclass(frozen=True)
@@ -150,6 +153,9 @@ class CatalogSearchUseCase:
             raise ValueError("recall_candidates 须为 8 到 256 的整数")
         self._recall_candidates = recall_candidates
         self._product_repo = product_repo
+        self._lexical_index: BM25Index | None = None
+        self._lexical_valid_until = 0.0
+        self._lexical_lock = asyncio.Lock()
         self._embedder = embedder
         self._vector_index = vector_index
         self._reranker = reranker
@@ -244,54 +250,92 @@ class CatalogSearchUseCase:
                 "requested_identifiers": identifiers, "missing_identifiers": missing,
                 "filtered_out": rejected[:_FILTERED_OUT_LIMIT], "existence_checked": True}
 
+    async def _lexical_rank(self, query: str) -> list[tuple[float, str]]:
+        if self._lexical_index is None or time.monotonic() >= self._lexical_valid_until:
+            async with self._lexical_lock:
+                if self._lexical_index is None or time.monotonic() >= self._lexical_valid_until:
+                    documents = await self._product_repo.list_search_documents()
+                    self._lexical_index = await asyncio.to_thread(BM25Index, documents)
+                    self._lexical_valid_until = time.monotonic() + _LEXICAL_INDEX_TTL
+        return self._lexical_index.rank(query)
+
+    async def _dense_rank(self, embedding: list[float], limit: int) -> list[tuple[float, str]] | None:
+        try:
+            return [(hit.score, hit.product_id) for hit in await self._vector_index.search(embedding, top_n=limit)]
+        except Exception as err:
+            logger.warning("Hybrid 向量侧不可用：%s", type(err).__name__)
+            return None
+
     async def _execute_hybrid(self, spec: ProductSearchSpec) -> dict:
-        # 两路共享同一份权威目录快照；过滤资格不依赖向量库的陈旧价格或库存。
-        products = await self._product_repo.list_all()
-        permitted = [p.product_id for p in products if self._reject_reason(p, spec) is None]
-        diagnostics = {"filter_mode": "adaptive_post_filter", "eligible_products": len(permitted),
-                       "lexical_weight": self._fusion_weights[0], "vector_weight": self._fusion_weights[1],
-                       "candidate_limit": max(self._recall_candidates, spec.top_k * 4)}
-        async def lexical():
-            return bm25_rank(spec.normalized_query, products)
-        async def vector():
+        lexical_query = spec.lexical_query or spec.normalized_query
+        window = max(self._recall_candidates, spec.top_k * 4)
+
+        async def initial_dense():
             if self._embedder is None or self._vector_index is None:
-                return None
+                return None, None
             try:
                 embedding = await self._embedder.embed(spec.normalized_query)
-                filtered_search = getattr(self._vector_index, "search_filtered", None)
-                if filtered_search is not None:
-                    hits = await filtered_search(embedding, top_n=diagnostics["candidate_limit"], product_ids=permitted)
-                    if hits is not None:
-                        diagnostics["filter_mode"] = "authoritative_ids"
-                        by_id = {p.product_id: p for p in products}
-                        return [(h.score, by_id[h.product_id]) for h in hits if h.product_id in by_id]
-                return await self._vector_recall(spec, adaptive=True, embedding=embedding)
             except Exception as err:
-                logger.warning("Hybrid 向量侧不可用：%s", type(err).__name__)
-                return None
-        lexical_hits, vector_hits = await asyncio.gather(lexical(), vector())
-        # 硬约束先于候选截断，BM25会扫描当前小目录的全部词项命中。
-        rejected = []
+                logger.warning("Hybrid 查询向量不可用：%s", type(err).__name__)
+                return None, None
+            return embedding, await self._dense_rank(embedding, window)
+
+        lexical_hits, (embedding, dense_hits) = await asyncio.gather(
+            self._lexical_rank(lexical_query), initial_dense(),
+        )
+        vector_available = dense_hits is not None
+        dense_can_grow = vector_available and len(dense_hits) == window
+        dense_hits = dense_hits or []
+        seen_ids: set[str] = set()
+        products: dict[str, Product] = {}
+        rejections: dict[str, dict] = {}
+
         def eligible(ranking):
-            result = []
-            for score, product in ranking:
+            return [(score, products[product_id]) for score, product_id in ranking if product_id in products]
+
+        def enough(ranking):
+            return len({p.canonical_product_id or p.product_id for _, p in ranking}) >= spec.top_k
+
+        while True:
+            lexical_window = lexical_hits[:window]
+            candidate_ids = dict.fromkeys(product_id for _, product_id in [*lexical_window, *dense_hits])
+            new_ids = [product_id for product_id in candidate_ids if product_id not in seen_ids]
+            seen_ids.update(new_ids)
+            # 只回查召回候选，资格以此处读取的 SKU 价格、库存和配送数据为准。
+            batch = await self._product_repo.find_by_ids(new_ids) if new_ids else []
+            for product in batch:
                 reason = self._reject_reason(product, spec)
                 if reason is None:
-                    result.append((score, product))
-                elif len(rejected) < _FILTERED_OUT_LIMIT:
-                    rejected.append(self._to_rejected(product, spec, reason))
-            return result
-        lexical_hits = eligible(lexical_hits)[:diagnostics["candidate_limit"]]
-        vector_eligible = eligible(vector_hits or [])
-        # 单路故障时保留健康侧，不让零权重把降级结果清空。
-        weights = self._fusion_weights if vector_hits is not None else (1.0, 0.0)
-        scored = reciprocal_rank_fusion(lexical_hits, vector_eligible, weights=weights)
-        strategy = "hybrid_only" if vector_hits is not None else "bm25"
+                    products[product.product_id] = product
+                elif len(rejections) < _FILTERED_OUT_LIMIT:
+                    rejections[product.product_id] = self._to_rejected(product, spec, reason)
+
+            lexical_eligible = eligible(lexical_window)
+            vector_eligible = eligible(dense_hits)
+            grow_lexical = len(lexical_hits) > window and not enough(lexical_eligible)
+            grow_dense = dense_can_grow and not enough(vector_eligible)
+            if window >= _MAX_CANDIDATES or not (grow_lexical or grow_dense):
+                break
+            window = min(_MAX_CANDIDATES, window * 2)
+            if grow_dense:
+                expanded = await self._dense_rank(embedding, window)
+                dense_can_grow = expanded is not None and len(expanded) == window
+                if expanded is not None:
+                    # 召回深度变化时保留已经从权威目录拿到的旧命中。
+                    present = {product_id for _, product_id in expanded}
+                    dense_hits = expanded + [hit for hit in dense_hits if hit[1] not in present]
+
+        diagnostics = {"filter_mode": "candidate_post_filter", "checked_candidates": len(seen_ids),
+                       "eligible_candidates": len(products), "lexical_weight": self._fusion_weights[0],
+                       "vector_weight": self._fusion_weights[1], "candidate_limit": window}
+        weights = self._fusion_weights if vector_available else (1.0, 0.0)
+        scored = reciprocal_rank_fusion(lexical_eligible, vector_eligible, weights=weights)
+        strategy = "hybrid_only" if vector_available else "bm25"
         rerank_applied = False
         if scored and self._reranker is not None:
             try:
-                scored = await self._rerank(spec, scored)
-                strategy, rerank_applied = ("hybrid_rerank" if vector_hits is not None else "bm25_rerank"), True
+                scored = await self._rerank(spec, scored, query=lexical_query)
+                strategy, rerank_applied = ("hybrid_rerank" if vector_available else "bm25_rerank"), True
             except Exception as err:
                 diagnostics["reranker_error"] = getattr(err, "code", type(err).__name__)
                 logger.warning("Hybrid 重排不可用：%s", diagnostics["reranker_error"])
@@ -303,8 +347,8 @@ class CatalogSearchUseCase:
                 deduped.append((score, product))
         return {"hits": [self._to_card(score, p, spec).to_dict() for score, p in deduped[:spec.top_k]],
                 "total_candidates": len(deduped), "recall_strategy": strategy, "rerank_applied": rerank_applied,
-                "retrieval_variant": "bm25_vector_rrf_v1", "vector_available": vector_hits is not None,
-                "filtered_out": rejected, "retrieval_diagnostics": diagnostics}
+                "retrieval_variant": "bm25_vector_rrf_v1", "vector_available": vector_available,
+                "filtered_out": list(rejections.values()), "retrieval_diagnostics": diagnostics}
 
     def _reject_reason(self, product: Product, spec: ProductSearchSpec, primary=None) -> Optional[str]:
         """返回硬约束拒绝原因，None 表示通过。"""
@@ -369,11 +413,12 @@ class CatalogSearchUseCase:
         self,
         spec: ProductSearchSpec,
         scored: list[tuple[float, Product]],
+        *, query: str | None = None,
     ) -> list[tuple[float, Product]]:
         if self._reranker is None:
             raise RuntimeError("Reranker 未配置")
         documents = [product.searchable_text() for _, product in scored]
-        rerank_scores = await self._reranker.rerank(spec.normalized_query, documents)
+        rerank_scores = await self._reranker.rerank(query or spec.normalized_query, documents)
         import math
         if len(rerank_scores) != len(scored) or not all(math.isfinite(float(score)) for score in rerank_scores):
             raise ValueError("重排分数必须等长且有限")
@@ -387,7 +432,7 @@ class CatalogSearchUseCase:
     # ---- 兜底：关键词召回 ----
 
     async def _keyword_recall(self, spec: ProductSearchSpec) -> list[tuple[float, Product]]:
-        query_terms = tokenize(spec.normalized_query)
+        query_terms = tokenize(spec.lexical_query or spec.normalized_query)
         candidates: list[tuple[float, Product]] = []
         for product in await self._product_repo.list_all():
             score = self._keyword_score(query_terms, product, spec)

@@ -139,6 +139,9 @@ class Container:
         """校验存储和交易后启动运行协调器。索引发布由独立命令完成。"""
         if self.mysql_engine is not None:
             await require_schema(self.mysql_engine)
+            evidence_store = getattr(self.context_service, "evidence", None)
+            if isinstance(evidence_store, MySQLContextEvidenceStore):
+                await evidence_store.import_legacy(self.settings.data_dir / "context_evidence.db")
             if self.buyer_workspace_database is not None:
                 await migrate_buyer_workspace(self.buyer_workspace_database, self.settings.data_dir,
                     self.settings.database_url, check=True)
@@ -362,7 +365,8 @@ async def build_container() -> Container:
         harness=tool_harness,
     )
     trade_factory = TradeAgentFactory(
-        settings, place_order, query_order, cancel_order, bus, circuit_registry, throttle, harness=tool_harness,
+        settings, place_order, query_order, cancel_order, bus, circuit_registry, throttle,
+        harness=tool_harness, evidence_store=search_factory.evidence_store,
     )
     # 规范化事实与向量同库提交；默认长期记忆走语义检索。
     from app.infrastructure.semantic_memory import SemanticPreferenceStore, PreferenceDistiller

@@ -59,21 +59,46 @@ async def test_default_vector_path_refills_after_hard_filters():
     assert [h["product_id"] for h in result["hits"]] == [selected.product_id]
 
 
-async def test_hybrid_prefilters_dense_candidates_using_authoritative_product_ids():
-    repo = InMemoryProductRepository()
+async def test_hybrid_loads_only_candidates_and_rechecks_live_stock():
+    repo = ranked_test_catalog(45)
     products = await repo.list_all()
     selected = products[-1]
-    index = SimpleNamespace(
-        search=AsyncMock(side_effect=AssertionError("支持过滤的索引不应先取全库前几项")),
-        search_filtered=AsyncMock(return_value=[VectorHit(selected.product_id, 1)]),
-    )
+    repo.list_search_documents = AsyncMock(return_value={p.product_id: p.searchable_text() for p in products})
+    repo.list_all = AsyncMock(side_effect=AssertionError("候选查询不能读取全量 SKU"))
+    repo.find_by_ids = AsyncMock(wraps=repo.find_by_ids)
+    stock = {sku.sku_id: sku.stock for product in products for sku in product.skus}
+    repo.bind_inventory(AsyncMock(side_effect=lambda ids: {sku_id: stock[sku_id] for sku_id in ids}))
+    index = SimpleNamespace(search=AsyncMock(return_value=[VectorHit(selected.product_id, 1)]))
     usecase = CatalogSearchUseCase(repo, embedder=SimpleNamespace(embed=AsyncMock(return_value=[1])),
                                    vector_index=index, hybrid_enabled=True)
-    usecase._reject_reason = lambda p, s: None if p.product_id == selected.product_id else "category_mismatch"
-    result = await usecase.execute(ProductSearchSpec(normalized_query="没有词项命中的查询xyz", top_k=1))
-    assert [h["product_id"] for h in result["hits"]] == [selected.product_id]
-    assert index.search_filtered.await_args.kwargs["product_ids"] == [selected.product_id]
-    assert result["retrieval_diagnostics"]["filter_mode"] == "authoritative_ids"
+    spec = ProductSearchSpec(normalized_query="没有词项命中的查询xyz", top_k=1)
+    first = await usecase.execute(spec)
+    assert [h["product_id"] for h in first["hits"]] == [selected.product_id]
+    stock[selected.skus[0].sku_id] = 0
+    second = await usecase.execute(spec)
+    assert second["hits"] == [] and second["filtered_out"][0]["reason"] == "out_of_stock"
+    repo.list_search_documents.assert_awaited_once()
+    repo.list_all.assert_not_awaited()
+    assert [call.args[0] for call in repo.find_by_ids.await_args_list] == [[selected.product_id]] * 2
+    assert first["retrieval_diagnostics"]["filter_mode"] == "candidate_post_filter"
+
+
+async def test_hybrid_keyword_lookup_keeps_original_model_after_bad_embedding_rewrite():
+    repo = ranked_test_catalog(2)
+    lexical_match, wrong_match = await repo.list_all()
+    repo.list_search_documents = AsyncMock(return_value={
+        lexical_match.product_id: "WH-1000XM5", wrong_match.product_id: "WH-1000XM4",
+    })
+    embed = AsyncMock(return_value=[1])
+    rerank = AsyncMock(return_value=[2, 1])
+    vector = SimpleNamespace(search=AsyncMock(return_value=[VectorHit(wrong_match.product_id, 1)]))
+    usecase = CatalogSearchUseCase(repo, embedder=SimpleNamespace(embed=embed), vector_index=vector,
+                                   reranker=SimpleNamespace(rerank=rerank), hybrid_enabled=True)
+    spec = ProductSearchSpec(normalized_query="WH-1000XM4", lexical_query="WH-1000XM5", top_k=2)
+    result = await usecase.execute(spec)
+    embed.assert_awaited_once_with("WH-1000XM4")
+    assert rerank.await_args.args[0] == "WH-1000XM5"
+    assert {hit["product_id"] for hit in result["hits"]} == {lexical_match.product_id, wrong_match.product_id}
 
 
 async def test_qdrant_filtered_dense_search_uses_existing_ids_without_sparse_vectors(tmp_path):

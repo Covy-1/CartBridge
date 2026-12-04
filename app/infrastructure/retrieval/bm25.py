@@ -1,6 +1,6 @@
 """应用层 BM25：Unicode 词项、完整型号、汉字/假名二元词项。"""
 from __future__ import annotations
-from collections import Counter
+from collections import Counter, defaultdict
 from functools import lru_cache
 import math
 import re
@@ -36,39 +36,61 @@ def _document_terms(text, tokenizer):
     return Counter(words), Counter(_subwords(words))
 
 
-def _field_scores(query_terms, documents, *, k1, b):
-    lengths = [sum(doc.values()) for doc in documents]
-    average = sum(lengths) / max(1, len(documents))
-    frequencies = Counter(term for doc in documents for term in doc)
-    scored = []
-    for document, length in zip(documents, lengths):
-        score = 0.0
-        for term in query_terms:
-            frequency = document[term]
-            if not frequency:
-                continue
-            idf = math.log(1 + (len(documents) - frequencies[term] + .5) / (frequencies[term] + .5))
-            score += idf * frequency * (k1 + 1) / (frequency + k1 * (1-b + b*length/max(average, 1)))
-        scored.append(score)
-    return scored
+class _BM25Field:
+    def __init__(self, documents: dict[str, Counter]):
+        self.postings = defaultdict(list)
+        self.lengths = {product_id: sum(words.values()) for product_id, words in documents.items()}
+        self.average = max(sum(self.lengths.values()) / max(1, len(documents)), 1)
+        for product_id, words in documents.items():
+            for term, frequency in words.items():
+                self.postings[term].append((product_id, frequency))
+
+    def score(self, query_terms: set[str], *, k1: float, b: float) -> dict[str, float]:
+        scores = defaultdict(float)
+        for term in sorted(query_terms):
+            postings = self.postings.get(term, ())
+            idf = math.log(1 + (len(self.lengths) - len(postings) + .5) / (len(postings) + .5))
+            for product_id, frequency in postings:
+                length = self.lengths[product_id]
+                scores[product_id] += idf * frequency * (k1 + 1) / (
+                    frequency + k1 * (1 - b + b * length / self.average)
+                )
+        return scores
+
+
+class BM25Index:
+    """按商品 ID 建立词项倒排表，只对命中的商品计分。"""
+
+    def __init__(self, documents: dict[str, str]):
+        fields = {product_id: _document_terms(text, terms) for product_id, text in documents.items()}
+        self._words = _BM25Field({product_id: field[0] for product_id, field in fields.items()})
+        self._subwords = _BM25Field({product_id: field[1] for product_id, field in fields.items()})
+
+    def rank(self, query: str, *, k1: float = 1.2, b: float = .75,
+             subword_weight: float = .25) -> list[tuple[float, str]]:
+        if not math.isfinite(subword_weight) or subword_weight < 0:
+            raise ValueError("子词权重必须为有限非负数")
+        query_words = set(terms(query))
+        scores = self._words.score(query_words, k1=k1, b=b)
+        if subword_weight:
+            query_subwords = set(_subwords(query_words))
+            # 归一化查询扩展数量，避免子词压过完整词项。
+            scale = subword_weight / max(1, len(query_subwords) / max(1, len(query_words)))
+            for product_id, score in self._subwords.score(query_subwords, k1=k1, b=b).items():
+                scores[product_id] += scale * score
+        return sorted(
+            ((score, product_id) for product_id, score in scores.items() if score > 0),
+            key=lambda pair: (-pair[0], pair[1]),
+        )
 
 
 def bm25_rank(query: str, products: list, *, k1: float = 1.2, b: float = .75,
               subword_weight: float = .25) -> list[tuple[float, object]]:
-    if not math.isfinite(subword_weight) or subword_weight < 0:
-        raise ValueError("子词权重必须为有限非负数")
-    fields = [_document_terms(p.searchable_text(), terms) for p in products]
-    query_words = set(terms(query))
-    word_scores = _field_scores(query_words, [f[0] for f in fields], k1=k1, b=b)
-    query_subwords = set(_subwords(query_words))
-    subword_scores = (_field_scores(query_subwords, [f[1] for f in fields], k1=k1, b=b)
-                      if subword_weight and query_subwords else [0.] * len(products))
-    # 按查询扩展数量归一化，避免长单词产生大量子词后压过完整词项。
-    scale = subword_weight / max(1, len(query_subwords) / max(1, len(query_words)))
-    scored = [(whole + scale * subword, product)
-              for product, whole, subword in zip(products, word_scores, subword_scores)
-              if whole + scale * subword > 0]
-    return sorted(scored, key=lambda pair: (-pair[0], pair[1].product_id))
+    by_id = {p.product_id: p for p in products}
+    index = BM25Index({product_id: product.searchable_text() for product_id, product in by_id.items()})
+    return [(score, by_id[product_id]) for score, product_id in index.rank(
+        query, k1=k1, b=b, subword_weight=subword_weight,
+    )]
 
 
 def reciprocal_rank_fusion(*rankings: list, k: int = 60, weights=None) -> list:

@@ -1,16 +1,66 @@
 """按买家和会话存取 MySQL 中的压缩原文、搜索结果和工具证据。"""
+import asyncio
+from contextlib import closing
+import logging
+from pathlib import Path
+import sqlite3
+
 from sqlalchemy import func, insert, select, text
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 
 from app.infrastructure.persistence.context_evidence import ContextEvidenceStore
 from app.infrastructure.persistence.sql.cartbridge_schema import ContextEvidenceRow
 
 
 _evidence = ContextEvidenceRow.__table__
+_logger = logging.getLogger(__name__)
+_LEGACY_BATCH = 200
 
 
 class MySQLContextEvidenceStore(ContextEvidenceStore):
     def __init__(self, engine):
         self._engine = engine
+
+    @staticmethod
+    def _legacy_page(path: Path, after: str) -> list[dict]:
+        # 使用只读连接，保留旧文件和引用。旧版表可能没有 fence。
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(context_evidence)")}
+            if not columns:
+                return []
+            fence = "fence" if "fence" in columns else "0 AS fence"
+            rows = db.execute(
+                f"SELECT ref,buyer,session,kind,payload,sha256,created,{fence} "
+                "FROM context_evidence WHERE ref>? ORDER BY ref LIMIT ?",
+                (after, _LEGACY_BATCH),
+            )
+            return [dict(row) for row in rows]
+
+    async def import_legacy(self, path: Path) -> None:
+        if not path.is_file():
+            return
+        after = ""
+        skipped = 0
+        while rows := await asyncio.to_thread(self._legacy_page, path, after):
+            after = rows[-1]["ref"]
+            valid = []
+            for row in rows:
+                try:
+                    self._decode(row)
+                    if not row["buyer"] or not row["session"]:
+                        raise ValueError("缺少证据归属")
+                except (TypeError, ValueError):
+                    skipped += 1
+                    continue
+                valid.append(row)
+            if valid:
+                statement = mysql_insert(_evidence).values(valid)
+                async with self._engine.begin() as db:
+                    # 重启或多个 Worker 同时迁移时，保留 MySQL 已有的证据版本。
+                    await db.execute(statement.on_duplicate_key_update(ref=_evidence.c.ref))
+        if skipped:
+            _logger.warning("旧上下文证据有 %d 条未通过校验，原文件已保留", skipped)
 
     async def save(self, buyer: str, session: str, kind: str, payload: dict) -> str:
         record = self._record(buyer, session, kind, payload)

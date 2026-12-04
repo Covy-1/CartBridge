@@ -356,3 +356,40 @@ def test_explicit_reselection_replaces_previous_selection():
     agent=fixture_agent()
     update_working_state(agent,[UserMsg('b','选中P1001-S1'),UserMsg('b','改选P1003-S2')])
     assert governance(agent)['working']['selected']==['P1003-S2']
+
+
+async def test_auto_compaction_and_legacy_archive_share_evidence_contract(tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.dialects import mysql
+
+    from app.infrastructure.persistence.sql.mysql_context_evidence import MySQLContextEvidenceStore
+    from app.infrastructure.tracing import build_agent_middlewares
+
+    legacy = ContextEvidenceStore(tmp_path / "legacy.db")
+    ref = await legacy.save("buyer-a", "topic-a", "context_archive", {"messages": ["合成历史"]})
+    before = hashlib.sha256(legacy.path.read_bytes()).digest()
+    captured = AsyncMock()
+
+    class Engine:
+        def begin(self):
+            from contextlib import asynccontextmanager
+
+            @asynccontextmanager
+            async def transaction():
+                yield SimpleNamespace(execute=captured)
+
+            return transaction()
+
+    shared = MySQLContextEvidenceStore(Engine())
+    settings = SimpleNamespace(data_dir=tmp_path, context_strategy="layered", context_pruning_timing="pressure",
+                               context_product_tokens=6000, context_target_tokens=48000, reply_token_budget=0)
+    assert build_agent_middlewares(settings, evidence_store=shared)[1].store is shared
+    await shared.import_legacy(legacy.path)
+    assert hashlib.sha256(legacy.path.read_bytes()).digest() == before
+    compiled = captured.await_args.args[0].compile(dialect=mysql.dialect())
+    assert compiled.params["ref_m0"] == ref
+    assert compiled.params["buyer_m0"] == "buyer-a" and compiled.params["session_m0"] == "topic-a"
+    assert "ON DUPLICATE KEY UPDATE" in str(compiled)

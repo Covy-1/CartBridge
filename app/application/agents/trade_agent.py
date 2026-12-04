@@ -28,6 +28,7 @@ from app.application.usecases.order_usecases import (
 )
 from app.infrastructure.eventbus import TradeEventBus
 from app.infrastructure.llm import create_chat_model
+from app.infrastructure.persistence.context_evidence import ContextEvidenceStore
 from app.infrastructure.throttle import GatewayThrottle
 from app.infrastructure.resilience import (
     CircuitBreakerRegistry,
@@ -47,7 +48,7 @@ class TradeAgentFactory:
         bus: TradeEventBus,
         circuit_registry: CircuitBreakerRegistry,
         throttle: GatewayThrottle,
-        *, harness=None,
+        *, harness=None, evidence_store: ContextEvidenceStore | None = None,
     ) -> None:
         self._settings = settings
         self._place_order = place_order
@@ -57,6 +58,7 @@ class TradeAgentFactory:
         self._circuit_registry = circuit_registry
         self._throttle = throttle
         self._harness = harness
+        self._evidence_store = evidence_store
 
     def _resilience(self) -> list:
         return [*([self._harness] if self._harness is not None else []), ToolResilienceMiddleware(self._circuit_registry, self._bus)]
@@ -87,7 +89,7 @@ class TradeAgentFactory:
                 system_prompt=prompts["system_prompt"],
                 model=create_chat_model(self._settings, throttle=self._throttle, bus=self._bus),
                 toolkit=Toolkit(tools=list(self.build_tools())),
-                middlewares=build_agent_middlewares(self._settings),
+                middlewares=build_agent_middlewares(self._settings, evidence_store=self._evidence_store),
                 context_config=build_context_config(
                     self._settings.context_size,
                     self._settings.tool_result_limit,

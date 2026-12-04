@@ -1,8 +1,8 @@
 {
   "prompt": {
     "path": "app/application/prompts/cartbridge.yml",
-    "version": "p-64aad86096c296f0db8b1767e8ae4496b6b85feb98b87e78d7e2495c8f292dc2",
-    "yaml_sha256": "8f1f70082f48306aca1276faed96ed2f4c43dc68a2cf77c130456f272e6befd9"
+    "version": "p-362b5e42f98678688c8214c6db2b3e9eb7b61c5c5731e228ac6845c67f7f8791",
+    "yaml_sha256": "d33737d4d21088053e364d5ee919e26aca11c69e7fa7842cd6c840f2e234adae"
   },
   "schema": 1,
   "skills": [
@@ -18,11 +18,11 @@
     }
   ],
   "tool_files": {
-    "app/application/agents/main_agent.py": "4f9db54082e787087604959285f2b67111b4ca609ec410b1798d7a4f29a264f5",
+    "app/application/agents/main_agent.py": "3687d3842b8548e82edd9fcb8fe37c8eb919b373fdf3637ff5f7081a25944012",
     "app/application/agents/permissions.py": "6736848dc2f0ac50fbf2ff26aa9ef1fdf1c85b0fd15a419cc550dcb589096e0e",
-    "app/application/agents/search_agent.py": "ebd6a3d03cae71e57a9bf0848b233a8a641e59b9f33d2030fa672cc887ebdc41",
+    "app/application/agents/search_agent.py": "05ec55f603181e4a9467ff0f0f46ac3be0a88a9cd55ecf6000d2f99347aa85c2",
     "app/application/agents/tool_confirmation.py": "939c66fc4c714a0a4cf3a3fba4b29799016e36624f2f26a998915039f7efa98e",
-    "app/application/agents/trade_agent.py": "c0acd5b7e5bfcf6898204060182f9b0ca95c889344a3a6acbef7037a5a31d92c",
+    "app/application/agents/trade_agent.py": "c05114116aa8a26460ee4bbcc9cb4b26aff51dca6ad0cb48b4f3543f939391af",
     "app/application/memory/middleware.py": "31af16c8af45b23dcc01e15da11f44697c9e39322cdb75dbf8b4d76ea9b09d8b",
     "app/application/memory/preference_selector.py": "ad0d196a392a05160c8757e51c132b2802be783c5b4e28a5011126a1f226a393",
     "app/application/tools/__init__.py": "8b084a9f378124b2b1a51563bf3c22444eb7ff33692017da28b2136ae56987ed",
@@ -31,10 +31,10 @@
     "app/application/tools/conversation_fact_lookup.py": "d55418be07a21fb4b02ca98c72b995df4d064834e313f327dc3cb1245bab864e",
     "app/application/tools/forget_preference_tool.py": "d0b132c1644e06a238184bd15bb6811c0c88d2bdab1c984132f2c0fef8b1b3b0",
     "app/application/tools/order_tools.py": "9710cb5d0942359b07ef6953a55c43c8e470c935625464983ec7e40a96c0bcc8",
-    "app/application/tools/product_search_tool.py": "ca4165fb0e99c52d31f887e2e4d57923577a235faab3f5378e79c95430c66ee6",
+    "app/application/tools/product_search_tool.py": "16117a847f2ad017e96fc6b8bc01c5af4c3a327c7aeb6d0d87948e0dca1f7dc8",
     "app/application/tools/remember_preference_tool.py": "1088ae23dda1b9274d75d7408b99cda16f66d358e291c06e5d9c9649902ef09f",
     "app/application/tools/shopping_form_tool.py": "2a8f17454a3eba148e61ed3d511885f2cc3d4c9fdca911f788cf66c4f09430cd",
-    "app/application/tools/task_dispatch_tool.py": "4dd367ca849740911a70c66a118d82bca8989621046c232effbf718c38a73a9c",
+    "app/application/tools/task_dispatch_tool.py": "cf846fe1d87c3a23f1782af7646ea177ca76873de22bbf125042ade1687bcb2f",
     "app/application/tools/update_preference_tool.py": "109bedb9c80845ecf1e770b382cbd66046a6ea532884ba5cafccf76d8c335ac6",
     "app/application/tools/web_search_tool.py": "009ae8b74b4e60e18cc631c4e1d4d429d090c018ef13008c80b893448911462d",
     "app/domain/buyer/preference.py": "bd3c2a34a6c53369de7c563b224ab890d5e3fa9f1e5e7ebc029de74e33df70e6",

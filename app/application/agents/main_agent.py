@@ -188,7 +188,9 @@ class MainAgentFactory:
                 system_prompt=system_prompt,
                 model=create_chat_model(self._settings, throttle=self._throttle, bus=self._bus),
                 toolkit=Toolkit(tools=tools),
-                middlewares=build_agent_middlewares(self._settings) + self._memory_middlewares(),
+                middlewares=build_agent_middlewares(
+                    self._settings, evidence_store=getattr(self._search_factory, "evidence_store", None),
+                ) + self._memory_middlewares(),
                 context_config=build_context_config(
                     self._settings.context_size,
                     self._settings.tool_result_limit,
