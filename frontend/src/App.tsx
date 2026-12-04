@@ -368,7 +368,7 @@ export default function App() {
           <div className="profile">
             <span className="avatar">旅</span>
             <span>
-              <span className="profile-name">{identity.buyerId}</span>
+              <span className="profile-name">{identity.username ?? identity.buyerId}</span>
               <span className="profile-caption">每一次选择，都有新发现</span>
             </span>
             <Icon name="leaf" />

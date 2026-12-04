@@ -8,8 +8,8 @@ async def require_schema(engine) -> None:
     try:
         async with engine.connect() as db:
             result = await db.execute(text("SELECT version_num FROM alembic_version"))
-            if result.scalar_one_or_none() != "0007_cartbridge_buyer_workspace":
-                raise RuntimeError("请先执行 Alembic 迁移到 CartBridge 买家工作区结构")
+            if result.scalar_one_or_none() != "0008_cartbridge_buyer_accounts":
+                raise RuntimeError("请先执行 Alembic 迁移到 CartBridge 最新数据库结构")
     except SQLAlchemyError as error:
         raise RuntimeError("CartBridge MySQL 不可用，请检查连接并执行数据库初始化") from error
 

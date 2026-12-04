@@ -1,10 +1,13 @@
 """所有买家入口共用身份与会话归属检查；严格模式不接收 query 中的 token。"""
 from __future__ import annotations
 
+import json
+
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.responses import JSONResponse
 
 from app.domain.session.ports.session_store import SessionNotFound, SessionOwnerMismatch, SessionStoreError
+from app.infrastructure.browser_accounts import AccountError, BrowserAccounts, BrowserBuyer, SESSION_TTL, account_credentials
 from app.infrastructure.identity import IdentityError, IdentityPolicy, buyer_identity
 
 SESSION_COOKIE = "__Host-cartbridge-session"
@@ -36,12 +39,11 @@ def _require_browser_origin(request: Request | WebSocket, policy: IdentityPolicy
         raise HTTPException(status_code=403, detail="浏览器请求来源无效", headers=SESSION_HEADERS)
 
 
-def _buyer_token(request: Request | WebSocket, policy: IdentityPolicy) -> str:
-    if "authorization" in request.headers or (
-        isinstance(request, WebSocket)
-        and any(protocol.startswith("cartbridge-auth.") for protocol in request.scope.get("subprotocols", ()))
-    ):
-        return _token(request)
+def _browser_accounts(request: Request | WebSocket) -> BrowserAccounts | None:
+    return getattr(request.app.state, "browser_accounts", None)
+
+
+def _browser_cookie(request: Request | WebSocket, policy: IdentityPolicy) -> str:
     cookie = request.cookies.get(SESSION_COOKIE, "") if policy.browser_origin else ""
     if cookie and (isinstance(request, WebSocket) or request.method not in {"GET", "HEAD", "OPTIONS"}):
         _require_browser_origin(request, policy)
@@ -56,6 +58,54 @@ def _require_signed_buyer(policy: IdentityPolicy, token: str) -> str:
                             headers={**SESSION_HEADERS, "WWW-Authenticate": "Bearer"}) from error
 
 
+def _account_error(error: AccountError) -> HTTPException:
+    headers = dict(SESSION_HEADERS)
+    if error.retry_after is not None:
+        headers["Retry-After"] = str(error.retry_after)
+    return HTTPException(status_code=error.status, detail=str(error), headers=headers)
+
+
+async def _require_verified_buyer(request: Request | WebSocket, policy: IdentityPolicy) -> str:
+    if "authorization" in request.headers or (
+        isinstance(request, WebSocket)
+        and any(protocol.startswith("cartbridge-auth.") for protocol in request.scope.get("subprotocols", ()))
+    ):
+        return _require_signed_buyer(policy, _token(request))
+    cookie = _browser_cookie(request, policy)
+    accounts = _browser_accounts(request)
+    if accounts is None:
+        return _require_signed_buyer(policy, cookie)
+    try:
+        buyer = await accounts.read_session(cookie)
+    except AccountError as error:
+        raise _account_error(error) from error
+    if buyer is None:
+        raise HTTPException(status_code=401, detail="请先登录", headers=SESSION_HEADERS)
+    return buyer.buyer_id
+
+
+async def _read_credentials(request: Request) -> tuple[str, bytes]:
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+        raise AccountError(415, "请以 JSON 提交用户名和密码。")
+    payload = bytearray()
+    async for chunk in request.stream():
+        if len(payload) + len(chunk) > 4096:
+            raise AccountError(413, "账号请求内容过长。")
+        payload.extend(chunk)
+    try:
+        data = json.loads(payload)
+    except (ValueError, RecursionError):
+        raise AccountError(422, "账号请求格式无效。") from None
+    return account_credentials(data)
+
+
+def _account_response(policy: IdentityPolicy, buyer: BrowserBuyer | None, status_code: int = 200) -> JSONResponse:
+    return JSONResponse({"mode": policy.mode, "password_enabled": True,
+                         "buyer_id": buyer.buyer_id if buyer else None,
+                         "username": buyer.username if buyer else None},
+                        status_code=status_code, headers=SESSION_HEADERS)
+
+
 def register_identity_routes(api: FastAPI) -> None:
     def browser_policy(request: Request) -> IdentityPolicy:
         policy = identity_policy(request)
@@ -64,9 +114,37 @@ def register_identity_routes(api: FastAPI) -> None:
         _require_browser_origin(request, policy)
         return policy
 
+    async def account_login(request: Request, *, register: bool = False) -> JSONResponse:
+        policy = browser_policy(request)
+        accounts = _browser_accounts(request)
+        if accounts is None:
+            raise HTTPException(status_code=404, detail="网页账号未启用", headers=SESSION_HEADERS)
+        try:
+            username, password = await _read_credentials(request)
+            client_ip = request.client.host if request.client else "unknown"
+            await accounts.throttle("register" if register else "login", client_ip, username)
+            buyer = (await accounts.register(username, password) if register
+                     else await accounts.authenticate(username, password))
+            token = await accounts.start_session(buyer, request.cookies.get(SESSION_COOKIE, ""))
+        except AccountError as error:
+            raise _account_error(error) from error
+        response = _account_response(policy, buyer, status_code=201 if register else 200)
+        response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL, **COOKIE_OPTIONS)
+        return response
+
+    @api.post("/commerce/identity/register", status_code=201)
+    async def register_account(request: Request):
+        return await account_login(request, register=True)
+
     @api.get("/commerce/identity/session")
     async def browser_session(request: Request):
         policy = identity_policy(request)
+        accounts = _browser_accounts(request)
+        if accounts is not None:
+            try:
+                return _account_response(policy, await accounts.read_session(request.cookies.get(SESSION_COOKIE, "")))
+            except AccountError as error:
+                raise _account_error(error) from error
         buyer = None
         if policy.mode == "hmac" and policy.browser_origin:
             try:
@@ -77,6 +155,8 @@ def register_identity_routes(api: FastAPI) -> None:
 
     @api.post("/commerce/identity/session")
     async def login(request: Request):
+        if _browser_accounts(request) is not None:
+            return await account_login(request)
         policy = browser_policy(request)
         token = _token(request)
         buyer = _require_signed_buyer(policy, token)
@@ -87,6 +167,12 @@ def register_identity_routes(api: FastAPI) -> None:
     @api.delete("/commerce/identity/session", status_code=204)
     async def logout(request: Request):
         browser_policy(request)
+        accounts = _browser_accounts(request)
+        if accounts is not None:
+            try:
+                await accounts.end_session(request.cookies.get(SESSION_COOKIE, ""))
+            except AccountError as error:
+                raise _account_error(error) from error
         response = Response(status_code=204, headers=SESSION_HEADERS)
         response.delete_cookie(SESSION_COOKIE, **COOKIE_OPTIONS)
         return response
@@ -95,7 +181,7 @@ def register_identity_routes(api: FastAPI) -> None:
 async def require_buyer(request: Request | WebSocket, claimed_buyer: str) -> str:
     policy = identity_policy(request)
     if policy.mode == "hmac":
-        verified = _require_signed_buyer(policy, _buyer_token(request, policy))
+        verified = await _require_verified_buyer(request, policy)
         try:
             claimed = buyer_identity(claimed_buyer)
         except IdentityError as error:

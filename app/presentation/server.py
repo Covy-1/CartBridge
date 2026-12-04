@@ -79,6 +79,7 @@ def build_app() -> FastAPI:
         c = await build_container()
         state["c"] = c
         application.state.identity_policy = getattr(c, "identity_policy", None)
+        application.state.browser_accounts = getattr(c, "browser_accounts", None)
         application.state.buyer_admission = getattr(c, "buyer_admission", None)
         application.state.session_store = getattr(c, "session_store", None)
         application.state.session_owner_binding = getattr(getattr(c, "settings", None), "session_owner_binding", True)

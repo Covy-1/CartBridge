@@ -105,6 +105,7 @@ class Settings:
     identity_mode: str = "demo"
     deployment_profile: str = "development"
     public_origin: str = ""
+    browser_accounts_enabled: bool = False
     buyer_model_requests_per_minute: int = 0
     prompt_pin_version: str = ""
     prompt_asset_source: str = "auto"
@@ -214,6 +215,7 @@ def load_settings(*, require_chat_key: bool = True) -> Settings:
         identity_mode=os.getenv("IDENTITY_MODE", "demo"),
         deployment_profile=os.getenv("DEPLOYMENT_PROFILE", "development"),
         public_origin=os.getenv("PUBLIC_ORIGIN", ""),
+        browser_accounts_enabled=os.getenv("BROWSER_ACCOUNTS_ENABLED", "0") in ("1", "true", "True"),
         buyer_model_requests_per_minute=int(os.getenv("BUYER_MODEL_REQUESTS_PER_MINUTE",
             "12" if os.getenv("DEPLOYMENT_PROFILE") == "production" else "0")),
         prompt_pin_version=os.getenv("PROMPT_PIN_VERSION", ""),

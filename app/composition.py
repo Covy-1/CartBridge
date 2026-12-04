@@ -74,6 +74,7 @@ from app.infrastructure.rerank.http_reranker import HttpReranker
 from app.infrastructure.resilience import CircuitBreakerRegistry
 from app.infrastructure.settings import Settings, load_settings
 from app.infrastructure.identity import IdentityPolicy
+from app.infrastructure.browser_accounts import BrowserAccounts
 from app.infrastructure.prompt_registry import PromptRegistry, toolset_contract
 from app.infrastructure.shared_breaker import SharedCircuitBreakerRegistry
 from app.infrastructure.throttle import GatewayThrottle
@@ -125,6 +126,7 @@ class Container:
     ag_ui_runtime: Any = None
     session_store: Any = None
     identity_policy: Any = None
+    browser_accounts: BrowserAccounts | None = None
     prompt_registry: Any = None
     context_service: Any = None
     mysql_engine: Any = None
@@ -210,6 +212,11 @@ async def build_container() -> Container:
     if request_limit and (settings.identity_mode != "hmac" or not settings.redis_url):
         raise ValueError("买家限流需要签名身份和共享 Redis")
     identity_policy = IdentityPolicy.from_settings(settings)
+    if settings.browser_accounts_enabled and not (
+        identity_policy.mode == "hmac" and identity_policy.browser_origin
+        and settings.cartbridge_mysql_url and settings.redis_url
+    ):
+        raise ValueError("网页账号需要严格身份模式、HTTPS PUBLIC_ORIGIN、MySQL 和 Redis")
     project_root = Path(__file__).resolve().parent.parent
     if settings.prompt_asset_source not in {"auto", "bundled", "registry"}:
         raise ValueError("PROMPT_ASSET_SOURCE 只支持 auto、bundled 或 registry")
@@ -237,6 +244,10 @@ async def build_container() -> Container:
     vector_index = QdrantProductIndex(settings, versioned=True)
 
     cache = RedisCache(settings.redis_url)
+    browser_accounts = BrowserAccounts(mysql_engine, cache.client) if settings.browser_accounts_enabled else None
+    if browser_accounts is not None and not cache.enabled:
+        await mysql_engine.dispose()
+        raise RuntimeError("网页账号无法初始化 Redis 客户端")
     dispatch_db = settings.cartbridge_mysql_url or f"sqlite+aiosqlite:///{settings.data_dir / 'ag_ui_runs.db'}"
     buyer_admission = BuyerAdmissionLimiter(cache.client, dispatch_db, request_limit) if request_limit else None
     raw_embedder = OpenAIEmbeddingClient(settings)
@@ -421,6 +432,7 @@ async def build_container() -> Container:
         ),
         session_store=session_store,
         identity_policy=identity_policy,
+        browser_accounts=browser_accounts,
         prompt_registry=prompt_registry,
         mysql_engine=mysql_engine,
         shopping_form_store=form_store,

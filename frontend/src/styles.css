@@ -289,6 +289,18 @@ main.identity-screen {
   background: #445842;
   color: white;
 }
+.identity-card button.identity-switch {
+  margin-top: 16px;
+  width: 100%;
+  background: white;
+  color: #445842;
+}
+.identity-card [role="alert"] {
+  color: #8c3030;
+}
+.identity-card small {
+  color: #566651;
+}
 .identity-toast {
   position: fixed;
   z-index: 50;
